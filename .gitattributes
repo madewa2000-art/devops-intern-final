@@ -1,0 +1,5 @@
+# Keep Unix line endings in everything, so shell scripts and configs
+# work inside Linux containers even when edited on Windows.
+* text=auto eol=lf
+*.png binary
+*.jpg binary

@@ -1,0 +1,19 @@
+# IDE and editor metadata
+.idea/
+.vscode/
+*.swp
+*.iml
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Local env and secrets: never commit these
+.env
+*.env
+*.pem
+*.key
+
+# Runtime data
+monitoring/data/
+*.log
