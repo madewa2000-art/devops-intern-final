@@ -113,3 +113,39 @@ jobs:
       - name: Container logs
         if: always()
         run: docker logs web
+
+  publish:
+    name: publish
+    needs: test
+    # Only real pushes to main publish. Pull requests stop after test.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write   # needed to push to ghcr.io, granted to this job only
+    steps:
+      - name: Download image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: image
+          path: ${{ runner.temp }}
+
+      # GITHUB_TOKEN is issued per run and expires with it:
+      # no long-lived credentials are stored in the repository.
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag and push (commit SHA + latest)
+        run: |
+          # GHCR image names must be lowercase.
+          repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$IMAGE_NAME"
+          docker load --input "$RUNNER_TEMP/image.tar"
+          for tag in "$GITHUB_SHA" latest; do
+            docker tag "$IMAGE_NAME:$GITHUB_SHA" "$repo:$tag"
+            docker push "$repo:$tag"
+          done
+          echo "Published $repo:$GITHUB_SHA and $repo:latest" >> "$GITHUB_STEP_SUMMARY"
