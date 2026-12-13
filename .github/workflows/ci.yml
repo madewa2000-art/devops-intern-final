@@ -1,0 +1,151 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Least privilege by default: every job can only read the repo.
+# The publish job raises this for itself only.
+permissions:
+  contents: read
+
+# A newer push to the same branch cancels the older, now-stale run.
+env:
+  IMAGE_NAME: devops-intern-final
+  ASSESSMENT_DATE: "2026-12-13"
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # shellcheck is preinstalled on GitHub's Ubuntu runners.
+      - name: ShellCheck scripts/
+        run: |
+          shellcheck --version
+          shellcheck scripts/*.sh
+
+      - name: hadolint app/Dockerfile
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: app/Dockerfile
+
+  build:
+    name: build
+    needs: lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      # Build once, save the image as a tarball, and hand it to the next jobs,
+      # so the image that is tested is byte-for-byte the image that is published.
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: app
+          build-args: |
+            BUILD_SHA=${{ github.sha }}
+            ASSESSMENT_DATE=${{ env.ASSESSMENT_DATE }}
+          tags: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          outputs: type=docker,dest=${{ runner.temp }}/image.tar
+
+      - name: Upload image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: image
+          path: ${{ runner.temp }}/image.tar
+          retention-days: 1
+
+  test:
+    name: test
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: image
+          path: ${{ runner.temp }}
+
+      - name: Load and start container
+        run: |
+          docker load --input "$RUNNER_TEMP/image.tar"
+          docker run -d --name web -p 8080:8080 "$IMAGE_NAME:$GITHUB_SHA"
+
+      # Wait on the image's own HEALTHCHECK instead of a fixed sleep.
+      - name: Wait for container to report healthy
+        run: |
+          for i in $(seq 1 30); do
+            status="$(docker inspect --format '{{.State.Health.Status}}' web)"
+            echo "attempt $i: $status"
+            [ "$status" = "healthy" ] && exit 0
+            [ "$status" = "unhealthy" ] && break
+            sleep 2
+          done
+          echo "container did not become healthy"
+          docker logs web
+          exit 1
+
+      # The job fails if either endpoint does not answer 200.
+      - name: Run healthcheck.sh
+        run: |
+          scripts/healthcheck.sh http://localhost:8080/
+          scripts/healthcheck.sh http://localhost:8080/healthz
+
+      - name: Check the build identifier was injected
+        run: |
+          curl -sI http://localhost:8080/ | tee headers.txt
+          grep -qi "^x-build-sha: $GITHUB_SHA" headers.txt
+          curl -s http://localhost:8080/ | grep -q "$GITHUB_SHA"
+
+      - name: Container logs
+        if: always()
+        run: docker logs web
+
+  publish:
+    name: publish
+    needs: test
+    # Only real pushes to main publish. Pull requests stop after test.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write   # needed to push to ghcr.io, granted to this job only
+    steps:
+      - name: Download image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: image
+          path: ${{ runner.temp }}
+
+      # GITHUB_TOKEN is issued per run and expires with it:
+      # no long-lived credentials are stored in the repository.
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag and push (commit SHA + latest)
+        run: |
+          # GHCR image names must be lowercase.
+          repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$IMAGE_NAME"
+          docker load --input "$RUNNER_TEMP/image.tar"
+          for tag in "$GITHUB_SHA" latest; do
+            docker tag "$IMAGE_NAME:$GITHUB_SHA" "$repo:$tag"
+            docker push "$repo:$tag"
+          done
+          echo "Published $repo:$GITHUB_SHA and $repo:latest" >> "$GITHUB_STEP_SUMMARY"

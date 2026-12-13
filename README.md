@@ -1,10 +1,12 @@
 # devops-intern-final
 
+[![CI](https://github.com/madewa2000-art/devops-intern-final/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/madewa2000-art/devops-intern-final/actions/workflows/ci.yml)
+
 **Oluwamadewa Wale-Fatade** · DevOps Intern Final Assessment
 
 An end-to-end pipeline for a containerised NGINX site: source control → CI → container registry → Nomad → Grafana Loki.
 
-Work in progress: Tasks 1 to 3 are documented below. CI, Nomad, Loki and the full architecture overview follow.
+Work in progress: Tasks 1 to 4 are documented below. Nomad, Loki and the full architecture overview follow.
 
 ## Repository layout
 
@@ -17,6 +19,8 @@ devops-intern-final/
 │   ├── Dockerfile
 │   ├── index.html
 │   └── nginx.conf
+├── .github/workflows/
+│   └── ci.yml
 ├── scripts/
 │   ├── sysinfo.sh
 │   └── healthcheck.sh
@@ -186,3 +190,33 @@ $ docker save devops-intern-final:0b79af7 | wc -c
 ```
 
 Docker 29 with the containerd image store reports unpacked size plus compressed layers in `docker images`, so 73.7 MB double-counts. The image itself is 50.8 MB on disk, and our layers add under 100 kB to `nginx:1.27-alpine`.
+
+## Task 4: Continuous integration
+
+`.github/workflows/ci.yml` runs on every push and pull request to `main`. The four jobs run in a chain, each needing the one before:
+
+```
+lint ──▶ build ──▶ test ──▶ publish (push to main only)
+```
+
+| Job | What it does |
+|---|---|
+| `lint` | `shellcheck scripts/*.sh` (preinstalled on the runner) and `hadolint` on `app/Dockerfile` |
+| `build` | Builds with Buildx, passing `BUILD_SHA=${{ github.sha }}`, and saves the image as a tarball artifact |
+| `test` | Loads **that same image**, starts it, waits for Docker's `HEALTHCHECK` to report `healthy`, runs `scripts/healthcheck.sh` against `/` and `/healthz`, and checks the SHA appears in the page and the `X-Build-SHA` header. Any failure fails the job, so nothing untested reaches `publish` |
+| `publish` | Only on `push` to `main`. Logs in to `ghcr.io` with `GITHUB_TOKEN` and pushes `ghcr.io/madewa2000-art/devops-intern-final:<sha>` and `:latest` |
+
+### Security choices
+
+- **Least privilege:** the workflow default is `permissions: contents: read`. Only `publish` gets `packages: write`, and only for itself.
+- **No stored credentials:** registry login uses the per-run `GITHUB_TOKEN`, which expires when the run ends. There are no secrets in the repo.
+- **Pinned actions:** every third-party action is pinned to a major version (`actions/checkout@v4`, `docker/build-push-action@v6`, `hadolint/hadolint-action@v3.1.0`, ...).
+- **Build once, test, then ship:** the image is built a single time and passed between jobs as an artifact, so the published image is exactly the one that passed the tests.
+- `concurrency` cancels an older run on the same branch when a newer commit arrives.
+
+Validated locally before pushing:
+
+```sh
+docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -no-color
+# (no output, exit 0 = clean)
+```
