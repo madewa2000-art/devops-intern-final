@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Least privilege by default: every job can only read the repo.
+# The publish job raises this for itself only.
+permissions:
+  contents: read
+
+# A newer push to the same branch cancels the older, now-stale run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # shellcheck is preinstalled on GitHub's Ubuntu runners.
+      - name: ShellCheck scripts/
+        run: |
+          shellcheck --version
+          shellcheck scripts/*.sh
+
+      - name: hadolint app/Dockerfile
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: app/Dockerfile
